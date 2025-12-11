@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Tra cứu dân cư - Nghĩa Lộ</title>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/tailwindcss/2.2.19/tailwind.min.css" />
+</head>
+
+<body class="bg-gray-100 min-h-screen p-6">
+  <div class="max-w-5xl mx-auto bg-white shadow-xl p-6 rounded-2xl">
+    <h1 class="text-3xl font-bold text-center mb-4 text-blue-700">Tra cứu dân cư Nghĩa Lộ</h1>
+    <p class="text-center text-gray-600 mb-6">Tải file "NghiaLo.xlsx" để bắt đầu tra cứu</p>
+
+    <input type="file" id="fileInput" accept=".xlsx,.xls" class="mb-4" />
+
+    <div class="grid grid-cols-1 md:grid-cols-4 gap-4 mb-6">
+      <input id="searchName" placeholder="Tìm theo họ tên" class="p-2 border rounded-lg" />
+      <input id="searchBirth" placeholder="Tìm theo ngày sinh" class="p-2 border rounded-lg" />
+      <input id="searchAddress" placeholder="Tìm theo nơi thường trú" class="p-2 border rounded-lg" />
+      <input id="searchCCCD" placeholder="Tìm theo số CCCD" class="p-2 border rounded-lg" />
+    </div>
+
+    <button onclick="searchData()" class="w-full bg-blue-600 text-white p-2 rounded-lg hover:bg-blue-700">Tìm kiếm</button>
+
+    <h2 class="text-xl font-bold mt-6 mb-2">Kết quả tìm kiếm</h2>
+
+    <table class="w-full table-auto border-collapse" id="resultTable">
+      <thead>
+        <tr class="bg-blue-200">
+          <th class="border p-2">Họ tên</th>
+          <th class="border p-2">Ngày sinh</th>
+          <th class="border p-2">Nơi thường trú</th>
+          <th class="border p-2">Số CCCD</th>
+        </tr>
+      </thead>
+      <tbody id="resultBody"></tbody>
+    </table>
+  </div>
+
+  <!-- Modal for showing detail -->
+  <div id="modalDetail" class="fixed inset-0 flex justify-center items-center bg-gray-500 bg-opacity-50 hidden">
+    <div class="bg-white p-6 rounded-lg shadow-lg max-w-lg w-full">
+      <h3 class="text-xl font-bold mb-2 text-blue-700">Thông tin chi tiết</h3>
+      <div id="modalContent"></div>
+      <button onclick="closeModal()" class="mt-4 bg-red-600 text-white p-2 rounded-lg hover:bg-red-700 w-full">Đóng</button>
+    </div>
+  </div>
+
+  <script>
+    let data = [];
+    let colsDetected = { name: '', birth: '', address: '', cccd: '' };
+
+    // ----------------------- CHUẨN HÓA NGÀY SINH -----------------------
+    function formatBirth(value) {
+      if (!value) return "";
+
+      if (typeof value === "number") {
+        let date = XLSX.SSF.parse_date_code(value);
+        if (!date) return "";
+        return `${String(date.d).padStart(2,"0")}/${String(date.m).padStart(2,"0")}/${date.y}`;
+      }
+
+      if (typeof value === "string") {
+        let iso = value.match(/^(\d{4})[-\/](\d{2})[-\/](\d{2})$/);
+        if (iso) return `${iso[3]}/${iso[2]}/${iso[1]}`;
+        let vn = value.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+        if (vn) return value;
+
+        let d = new Date(value);
+        if (!isNaN(d.getTime())) {
+          return `${String(d.getDate()).padStart(2,"0")}/${String(d.getMonth()+1).padStart(2,"0")}/${d.getFullYear()}`;
+        }
+      }
+
+      return value;
+    }
+
+    function normalize(str) {
+      return String(str || "")
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .toLowerCase();
+    }
+
+    function isBirthColumn(key) {
+      let k = normalize(key);
+      return (k.includes("ngaysinh") || (k.includes("ngay") && k.includes("sinh")));
+    }
+
+    // ------------------ NHẬN DIỆN CỘT TỰ ĐỘNG (BẢN FIX) ------------------
+    function detectColumns(row) {
+      let map = { name: '', birth: '', address: '', cccd: '' };
+
+      Object.keys(row).forEach(col => {
+        let n = normalize(col);
+
+        // nhận diện HỌ TÊN cực mạnh
+        if (!map.name && (
+          n === "hoten" ||
+          n.includes("ho ten") ||
+          n.includes("ho_va_ten") ||
+          n.includes("hovaten") ||
+          n.includes("ten")
+        )) {
+          map.name = col;
+        }
+
+        if (!map.birth && isBirthColumn(n)) map.birth = col;
+
+        if (!map.address && (n.includes("thuong") || n.includes("tru") || n.includes("diachi")))
+          map.address = col;
+
+        if (!map.cccd && (n.includes("cccd") || n.includes("cmnd") || n.includes("so_cccd")))
+          map.cccd = col;
+      });
+
+      // fallback an toàn
+      let keys = Object.keys(row);
+
+      if (!map.name) map.name = keys[0];
+      if (!map.birth) map.birth = keys.find(k => normalize(k).includes("sinh")) || keys[1];
+      if (!map.address) map.address = keys.find(k => normalize(k).includes("thuong")) || keys[2];
+      if (!map.cccd) map.cccd = keys.find(k => normalize(k).includes("cccd")) || keys[3];
+
+      return map;
+    }
+
+    // ------------------ LOAD FILE EXCEL ------------------
+    document.getElementById("fileInput").addEventListener("change", e => {
+      let file = e.target.files[0];
+      if (!file) return;
+
+      let reader = new FileReader();
+      reader.onload = evt => {
+        let wb = XLSX.read(evt.target.result, { type: "binary" });
+        let sheet = wb.Sheets[wb.SheetNames[0]];
+        data = XLSX.utils.sheet_to_json(sheet);
+
+        if (!data.length) return alert("File không có dữ liệu.");
+
+        colsDetected = detectColumns(data[0]);
+        alert("Tải dữ liệu thành công!");
+
+        renderTable(data.slice(0, 50));
+      };
+
+      reader.readAsBinaryString(file);
+    });
+
+    // ---------------- TÌM KIẾM ----------------
+    function searchData() {
+      let name = normalize(document.getElementById('searchName').value);
+      let birth = normalize(document.getElementById('searchBirth').value);
+      let addr = normalize(document.getElementById('searchAddress').value);
+      let cccd = normalize(document.getElementById('searchCCCD').value);
+
+      let results = data.filter(row => {
+        let valName = normalize(row[colsDetected.name] || "");
+        let valBirth = normalize(formatBirth(row[colsDetected.birth] || ""));
+        let valAddr = normalize(row[colsDetected.address] || "");
+        let valCCCD = normalize(String(row[colsDetected.cccd] || ""));
+
+        return (
+          (!name || valName.includes(name)) &&
+          (!birth || valBirth.includes(birth)) &&
+          (!addr || valAddr.includes(addr)) &&
+          (!cccd || valCCCD.includes(cccd))
+        );
+      });
+
+      renderTable(results);
+    }
+
+    // ---------------- HIỂN THỊ KẾT QUẢ ----------------
+    function renderTable(results) {
+      let body = document.getElementById("resultBody");
+      body.innerHTML = "";
+
+      if (!results.length) {
+        body.innerHTML = `<tr><td class="border p-2" colspan="4">Không tìm thấy kết quả.</td></tr>`;
+        return;
+      }
+
+      results.forEach(row => {
+        let tr = document.createElement("tr");
+        tr.className = "cursor-pointer hover:bg-gray-200";
+
+        let nameVal = row[colsDetected.name] || "";
+        let birthVal = formatBirth(row[colsDetected.birth] || "");
+        let addressVal = row[colsDetected.address] || "";
+        let cccdVal = row[colsDetected.cccd] || "";
+
+        tr.innerHTML = `
+          <td class='border p-2'>${escapeHtml(nameVal)}</td>
+          <td class='border p-2'>${escapeHtml(birthVal)}</td>
+          <td class='border p-2'>${escapeHtml(addressVal)}</td>
+          <td class='border p-2'>${escapeHtml(cccdVal)}</td>
+        `;
+
+        tr.onclick = () => showDetail(row);
+        body.appendChild(tr);
+      });
+    }
+
+    // ---------------- HIỂN THỊ CHI TIẾT TRONG MODAL ----------------
+    function showDetail(info) {
+      let modal = document.getElementById("modalDetail");
+      let modalContent = document.getElementById("modalContent");
+      modal.classList.remove("hidden");  // Mở modal
+      modalContent.innerHTML = '';  // Xóa nội dung cũ nếu có
+
+      Object.keys(info).forEach(key => {
+        let value = isBirthColumn(key) ? formatBirth(info[key]) : info[key];
+        modalContent.innerHTML += `<p><strong>${escapeHtml(key)}:</strong> ${escapeHtml(value)}</p>`;
+      });
+    }
+
+    // ---------------- ĐÓNG MODAL ----------------
+    function closeModal() {
+      let modal = document.getElementById("modalDetail");
+      modal.classList.add("hidden");  // Ẩn modal khi đóng
+    }
+
+    function escapeHtml(text) {
+      if (text == null) return "";
+      return String(text)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#039;");
+    }
+  </script>
+</body>
+</html>
